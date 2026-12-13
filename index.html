@@ -1,0 +1,351 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>台股盤勢觀察</title>
+<meta name="description" content="加權指數、標準差五線譜、三大法人買賣超與情境預測，資料來源：臺灣證券交易所。">
+<style>
+:root{--red:#c62828;--green:#00873c;--ink:#1a1a1a;--mut:#666;--line:#ddd;--bg:#f7f7f5;--card:#fff;--accent:#1565c0}
+*{box-sizing:border-box}
+html,body{margin:0;padding:0;background:var(--bg);color:var(--ink);
+ font-family:-apple-system,BlinkMacSystemFont,"PingFang TC","Microsoft JhengHei","Noto Sans TC",sans-serif;
+ line-height:1.55;-webkit-text-size-adjust:100%}
+.wrap{max-width:880px;margin:0 auto;padding:14px 12px 40px}
+h1{font-size:24px;margin:6px 0 2px}
+h2{font-size:19px;margin:0 0 10px}
+h3{font-size:15px;margin:16px 0 6px}
+.meta{color:var(--mut);font-size:13px;overflow-wrap:anywhere}
+.card{background:var(--card);border:1px solid var(--line);border-radius:14px;
+ padding:16px 14px;margin:14px 0;overflow:hidden}
+.big{font-size:34px;font-weight:800;letter-spacing:.5px;overflow-wrap:anywhere}
+.up{color:var(--red)} .down{color:var(--green)} .flat{color:var(--mut)}
+.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(140px,1fr));gap:10px}
+.stat{border:1px solid var(--line);border-radius:10px;padding:10px;min-width:0}
+.stat .k{font-size:12px;color:var(--mut)}
+.stat .v{font-size:18px;font-weight:700;overflow-wrap:anywhere}
+.stat .s{font-size:12px;color:var(--mut);overflow-wrap:anywhere}
+.btns{display:flex;flex-wrap:wrap;gap:8px;margin:8px 0}
+button{font:inherit;font-size:14px;padding:6px 14px;border-radius:999px;
+ border:1px solid var(--line);background:#fff;cursor:pointer}
+button.on{background:var(--accent);border-color:var(--accent);color:#fff}
+svg{width:100%;height:auto;display:block}
+.legend{font-size:12px;color:var(--mut);display:flex;flex-wrap:wrap;gap:12px;margin:4px 0}
+.legend i{display:inline-block;width:18px;height:3px;vertical-align:middle;margin-right:4px}
+.tblwrap{overflow-x:auto;-webkit-overflow-scrolling:touch}
+table{border-collapse:collapse;width:100%;font-size:13px;white-space:nowrap}
+th,td{border-bottom:1px solid var(--line);padding:6px 8px;text-align:right}
+th:first-child,td:first-child{text-align:left}
+th{color:var(--mut);font-weight:600}
+.note{font-size:13px;color:var(--mut);overflow-wrap:anywhere}
+.warn{background:#fff8e1;border:1px solid #f0d48a;border-radius:10px;padding:10px 12px;font-size:14px}
+.ladder{margin:10px 0}
+.lrow{display:grid;grid-template-columns:minmax(0,1.2fr) minmax(0,2fr) minmax(0,1fr);
+ gap:8px;align-items:center;font-size:13px;padding:3px 0}
+.lrow .bar{height:12px;background:#e3ecf7;border-radius:6px;position:relative;min-width:0}
+.lrow .bar i{position:absolute;left:0;top:0;bottom:0;background:var(--accent);border-radius:6px}
+.lrow.cur{font-weight:800}
+.lrow .num{text-align:right;overflow-wrap:anywhere}
+a{color:var(--accent);overflow-wrap:anywhere}
+.err{background:#fdecea;border:1px solid #f3b8b3;border-radius:10px;padding:12px}
+footer{font-size:13px;color:var(--mut);overflow-wrap:anywhere}
+</style>
+</head>
+<body>
+<div class="wrap">
+<header>
+<h1>台股盤勢觀察</h1>
+<div class="meta" id="meta">載入資料中…</div>
+<div class="btns">
+<button id="reload" type="button">重新載入資料</button>
+<a href="https://github.com/orzakii/tw-stock-dashboard/actions" target="_blank" rel="noopener">
+<button type="button">手動更新（repo 擁有者，GitHub Actions）</button></a>
+</div>
+<div class="note">平日收盤後約下午 5 點由 GitHub Actions 自動更新（排程可能延遲）。
+紅漲綠跌。資料來源：臺灣證券交易所官方公開資料；八大官股為 HiStock 彙整（非官方，僅供參考），見頁尾。</div>
+</header>
+<main id="app"><p class="note">載入中…</p></main>
+<footer id="foot"></footer>
+</div>
+
+<script>
+"use strict";
+const $=s=>document.querySelector(s);
+const fmt=(v,d=2)=>v==null?"—":Number(v).toLocaleString("zh-TW",{minimumFractionDigits:d,maximumFractionDigits:d});
+const yi=v=>v==null?"—":(v>=0?"+":"−")+fmt(Math.abs(v)/1e8,1)+" 億";
+const cls=v=>v>0?"up":v<0?"down":"flat";
+const esc=s=>String(s).replace(/[&<>"]/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));
+
+/* 簡易 SVG 折線圖：series=[{name,color,pts:[y|null]}]，labels=日期陣列 */
+function lineChart(series,labels,h=240){
+  const W=820,H=h,P={l:8,r:8,t:14,b:26};
+  let vals=[];series.forEach(s=>s.pts.forEach(v=>{if(v!=null&&isFinite(v))vals.push(v)}));
+  if(!vals.length)return "<p class='note'>無資料</p>";
+  let mn=Math.min(...vals),mx=Math.max(...vals),pad=(mx-mn)*0.06||1;mn-=pad;mx+=pad;
+  const n=Math.max(...series.map(s=>s.pts.length));
+  const X=i=>P.l+(W-P.l-P.r)*(n<=1?0:i/(n-1));
+  const Y=v=>P.t+(H-P.t-P.b)*(1-(v-mn)/(mx-mn));
+  let g="";
+  [0,.25,.5,.75,1].forEach(f=>{const v=mn+(mx-mn)*f,y=Y(v);
+    g+=`<line x1="${P.l}" x2="${W-P.r}" y1="${y}" y2="${y}" stroke="#e5e5e5"/>`+
+       `<text x="${P.l+2}" y="${y-3}" font-size="15" fill="#888">${fmt(v,0)}</text>`;});
+  series.forEach(s=>{
+    let d="",pen=false;
+    s.pts.forEach((v,i)=>{if(v==null||!isFinite(v)){pen=false;return;}
+      d+=(pen?"L":"M")+X(i).toFixed(1)+" "+Y(v).toFixed(1)+" ";pen=true;});
+    g+=`<path d="${d}" fill="none" stroke="${s.color}" stroke-width="${s.w||2.4}"/>`;});
+  if(labels&&labels.length){
+    g+=`<text x="${P.l}" y="${H-6}" font-size="15" fill="#888">${esc(labels[0])}</text>`+
+       `<text x="${W-P.r}" y="${H-6}" font-size="15" fill="#888" text-anchor="end">${esc(labels[labels.length-1])}</text>`;}
+  return `<svg viewBox="0 0 ${W} ${H}" role="img" aria-label="走勢圖">${g}</svg>`;
+}
+function legend(items){
+  return `<div class="legend">`+items.map(i=>
+   `<span><i style="background:${i.color}"></i>${esc(i.name)}</span>`).join("")+"</div>";
+}
+/* SVG 長條圖（紅正綠負） */
+function barChart(rows,h=220){
+  const W=820,H=h,P={l:8,r:8,t:16,b:26};
+  const vals=rows.map(r=>r.v/1e8);
+  let mn=Math.min(0,...vals),mx=Math.max(0,...vals),pad=(mx-mn)*0.08||1;mn-=pad;mx+=pad;
+  const Y=v=>P.t+(H-P.t-P.b)*(1-(v-mn)/(mx-mn));
+  const bw=(W-P.l-P.r)/rows.length;
+  let g=`<line x1="${P.l}" x2="${W-P.r}" y1="${Y(0)}" y2="${Y(0)}" stroke="#bbb"/>`+
+        `<text x="${P.l+2}" y="${P.t}" font-size="15" fill="#888">單位：億元，最高 ${fmt(mx,0)}／最低 ${fmt(mn,0)}</text>`;
+  rows.forEach((r,i)=>{const v=r.v/1e8,y=Y(Math.max(v,0)),hh=Math.max(1,Math.abs(Y(v)-Y(0)));
+    g+=`<rect x="${(P.l+i*bw+1).toFixed(1)}" y="${y.toFixed(1)}" width="${Math.max(1,bw-2).toFixed(1)}" height="${hh.toFixed(1)}" fill="${v>=0?"#c62828":"#00873c"}"><title>${esc(r.date)} ${yi(r.v)}</title></rect>`;});
+  g+=`<text x="${P.l}" y="${H-6}" font-size="15" fill="#888">${esc(rows[0].date)}</text>`+
+     `<text x="${W-P.r}" y="${H-6}" font-size="15" fill="#888" text-anchor="end">${esc(rows[rows.length-1].date)}</text>`;
+  return `<svg viewBox="0 0 ${W} ${H}" role="img" aria-label="買賣超長條圖">${g}</svg>`;
+}
+
+let D=null;
+function render(){
+  const d=D,ix=d.index,L=ix.latest,inst=d.institutional,fl=d.five_line,sc=d.scenarios;
+  $("#meta").textContent=`資料日期：${d.data_date}（最近交易日）｜產生時間：${d.generated_at.replace("T"," ")}`;
+  let h="";
+
+  /* 1 加權指數 */
+  h+=`<section class="card"><h2>1. 加權指數</h2>
+  <div class="big ${cls(L.change)}">${fmt(L.close)}</div>
+  <div class="${cls(L.change)}" style="font-size:18px;font-weight:700">
+   ${L.change>=0?"▲":"▼"} ${fmt(Math.abs(L.change))}（${L.change_pct>=0?"+":""}${fmt(L.change_pct)}%）</div>
+  <div class="grid" style="margin-top:10px">
+   <div class="stat"><div class="k">成交金額</div><div class="v">${fmt(L.value/1e8,0)} 億</div></div>
+   <div class="stat"><div class="k">月線（20 日均）</div><div class="v">${fmt(L.ma20)}</div>
+     <div class="s ${cls(L.close-L.ma20)}">收盤${L.close>=L.ma20?"高於":"低於"}月線 ${fmt(Math.abs(L.close/L.ma20*100-100),1)}%</div></div>
+   <div class="stat"><div class="k">季線（60 日均）</div><div class="v">${fmt(L.ma60)}</div>
+     <div class="s ${cls(L.close-L.ma60)}">收盤${L.close>=L.ma60?"高於":"低於"}季線 ${fmt(Math.abs(L.close/L.ma60*100-100),1)}%</div></div>
+  </div>
+  <div class="btns" id="rangeBtns">
+   <button data-n="22">1 個月</button><button data-n="66" class="on">3 個月</button><button data-n="132">6 個月</button>
+  </div><div id="idxChart"></div>
+  ${legend([{name:"加權指數",color:"#1565c0"},{name:"月線",color:"#ef6c00"},{name:"季線",color:"#6a1b9a"}])}
+  </section>`;
+
+  /* 2 高低點位 */
+  h+=`<section class="card"><h2>2. 目前高低點位</h2>
+  <div class="note">高低點以每日收盤價計算（證交所市場成交資訊僅提供收盤指數）。</div>
+  <div class="tblwrap"><table><tr><th>期間</th><th>高點（收盤）</th><th>高點日期</th><th>低點（收盤）</th><th>低點日期</th><th>距高點</th></tr>`;
+  ix.ranges.forEach(r=>{h+=`<tr><td>近 ${r.days} 日</td><td>${fmt(r.high)}</td><td>${r.high_date}</td>
+    <td>${fmt(r.low)}</td><td>${r.low_date}</td>
+    <td class="down">${fmt((L.close/r.high-1)*100,1)}%</td></tr>`;});
+  h+=`</table></div><h3>支撐／壓力梯形圖</h3><div class="ladder">`;
+  const lmax=Math.max(...ix.ladder.map(x=>x.value));
+  [...ix.ladder].reverse().forEach(x=>{
+    h+=`<div class="lrow${x.label.includes("目前")?" cur":""}"><div>${esc(x.label)}</div>
+     <div class="bar"><i style="width:${(x.value/lmax*100).toFixed(1)}%"></i></div>
+     <div class="num">${fmt(x.value)}</div></div>`;});
+  h+=`</div><h3>未來 5／20 日統計預估區間</h3>
+  <div class="tblwrap"><table><tr><th>期間</th><th>中位估計</th><th>±1σ 區間</th><th>±2σ 區間</th></tr>`;
+  [["5","未來 5 日"],["20","未來 20 日"]].forEach(([k,label])=>{const s=ix.stat_range[k];
+    h+=`<tr><td>${label}</td><td>${fmt(s.mid)}</td>
+     <td>${fmt(s.low1)} ～ ${fmt(s.high1)}</td><td>${fmt(s.low2)} ～ ${fmt(s.high2)}</td></tr>`;});
+  h+=`</table></div><div class="note">${esc(ix.stat_range_basis)}。統計區間不是保證。</div></section>`;
+
+  /* 3 五線譜 */
+  h+=`<section class="card"><h2>3. 標準差五線譜</h2>
+  <div class="grid">
+   <div class="stat"><div class="k">目前位階</div><div class="v" style="font-size:16px">${esc(fl.zone)}</div>
+     <div class="s">z = ${fmt(fl.z,2)}σ</div></div>
+   <div class="stat"><div class="k">趨勢線（目前）</div><div class="v">${fmt(fl.trend_now)}</div>
+     <div class="s">σ = ${fmt(fl.sigma,0)} 點</div></div>
+  </div>
+  <div class="tblwrap"><table><tr><th>線別</th><th>+2σ</th><th>+1σ</th><th>趨勢線</th><th>−1σ</th><th>−2σ</th></tr>
+  <tr><td>目前點位</td><td>${fmt(fl.bands_now.plus2)}</td><td>${fmt(fl.bands_now.plus1)}</td>
+  <td>${fmt(fl.bands_now.trend)}</td><td>${fmt(fl.bands_now.minus1)}</td><td>${fmt(fl.bands_now.minus2)}</td></tr></table></div>
+  <div class="btns" id="flBtns"><button data-n="132" class="on">6 個月</button><button data-n="250">1 年</button></div>
+  <div id="flChart"></div>
+  ${legend([{name:"加權指數",color:"#1565c0"},{name:"+2σ／−2σ",color:"#c62828"},
+            {name:"+1σ／−1σ",color:"#ef6c00"},{name:"趨勢線",color:"#888"}])}
+  <div class="note">${esc(fl.note)}（${fl.from_date} ～ ${fl.to_date}，共 ${fl.basis_days} 個交易日）</div></section>`;
+
+  /* 4 三大法人 */
+  const today=inst.daily[inst.daily.length-1],st=inst.stats;
+  const names={foreign:"外資",trust:"投信",dealer:"自營商",total:"合計"};
+  h+=`<section class="card"><h2>4. 外資與三大法人買賣超</h2>
+  <div class="grid">`;
+  ["foreign","trust","dealer","total"].forEach(k=>{
+    h+=`<div class="stat"><div class="k">${names[k]}（${today.date}）</div>
+     <div class="v ${cls(today[k])}">${yi(today[k])}</div></div>`;});
+  h+=`</div>
+  <div class="grid" style="margin-top:10px">
+   <div class="stat"><div class="k">外資連買／連賣</div><div class="v ${cls(today.foreign)}">${st.foreign_streak_side} ${st.foreign_streak_days} 天</div></div>
+   <div class="stat"><div class="k">近 20 日外資買超／賣超天數</div><div class="v">${st.last20_buy_days}／${st.last20_sell_days} 天</div></div>
+   <div class="stat"><div class="k">外資佔成交金額比（當日）</div><div class="v ${cls(today.foreign_ratio)}">${fmt(today.foreign_ratio,2)}%</div></div>
+   <div class="stat"><div class="k">近 20 日最大買超日</div><div class="v up" style="font-size:16px">${st.last20_max_buy.date}<br>${yi(st.last20_max_buy.foreign)}</div></div>
+   <div class="stat"><div class="k">近 20 日最大賣超日</div><div class="v down" style="font-size:16px">${st.last20_max_sell.date}<br>${yi(st.last20_max_sell.foreign)}</div></div>
+  </div>
+  <h3>累計買賣超</h3>
+  <div class="tblwrap"><table><tr><th>法人</th><th>當日</th><th>近 5 日</th><th>近 10 日</th><th>近 20 日</th></tr>`;
+  ["foreign","trust","dealer","total"].forEach(k=>{
+    h+=`<tr><td>${names[k]}</td><td class="${cls(today[k])}">${yi(today[k])}</td>`+
+       [5,10,20].map(dd=>`<td class="${cls(st.cum[k][dd])}">${yi(st.cum[k][dd])}</td>`).join("")+"</tr>";});
+  h+=`</table></div>
+  <h3>外資每日買賣超（近 30 日）</h3>
+  ${barChart(inst.daily.slice(-30).map(r=>({date:r.date,v:r.foreign})))}
+  <h3>外資累計買賣超線（近 60 日累計，億元）</h3><div id="cumChart"></div>
+  <h3>近 10 日明細</h3>
+  <div class="tblwrap"><table><tr><th>日期</th><th>外資</th><th>投信</th><th>自營商</th><th>合計</th><th>外資佔成交比</th></tr>`;
+  [...inst.daily].slice(-10).reverse().forEach(r=>{
+    h+=`<tr><td>${r.date}</td><td class="${cls(r.foreign)}">${yi(r.foreign)}</td>
+     <td class="${cls(r.trust)}">${yi(r.trust)}</td><td class="${cls(r.dealer)}">${yi(r.dealer)}</td>
+     <td class="${cls(r.total)}">${yi(r.total)}</td><td class="${cls(r.foreign_ratio)}">${fmt(r.foreign_ratio,2)}%</td></tr>`;});
+  h+=`</table></div><div class="note">${esc(inst.note)}</div></section>`;
+
+  /* 5 八大官股（來源：HiStock 彙整，非證交所官方資料，僅供參考） */
+  const gov=d.gov_banks;
+  h+=`<section class="card"><h2>5. 八大官股觀察（來源：HiStock 彙整，非臺灣證券交易所官方資料，僅供參考）</h2>`;
+  if(gov&&gov.available){
+    if(gov.stale_note)h+=`<div class="warn">${esc(gov.stale_note)}</div>`;
+    h+=`<div class="note">資料日期：${esc(gov.date)}｜口徑：${esc(gov.basis)}</div>
+    <div class="grid" style="margin-top:10px">
+     <div class="stat"><div class="k">前 30 名相抵（買超＋賣超）</div>
+       <div class="v ${cls(gov.net_top30)}">${yi(gov.net_top30)}</div></div>
+     <div class="stat"><div class="k">買超前 30 名合計</div>
+       <div class="v up">${yi(gov.buy_top30_total)}</div></div>
+     <div class="stat"><div class="k">賣超前 30 名合計</div>
+       <div class="v down">${yi(gov.sell_top30_total)}</div></div>
+     <div class="stat"><div class="k">外資同日買賣超（證交所官方）</div>
+       <div class="v ${cls(today.foreign)}">${yi(today.foreign)}</div>
+       <div class="s">${today.date}，與官股前 30 名相抵同日對照</div></div>
+    </div>
+    <h3>各行庫進出（前 30 名範圍內加總）</h3>
+    <div class="tblwrap"><table><tr><th>行庫</th>`+
+    Object.keys(gov.per_bank_top30).map(b=>`<th>${esc(b)}</th>`).join("")+
+    `</tr><tr><td>買賣超</td>`+
+    Object.values(gov.per_bank_top30).map(v=>`<td class="${cls(v)}">${yi(v)}</td>`).join("")+
+    `</tr></table></div>`;
+    [["buy_top10","買超前 10 名"],["sell_top10","賣超前 10 名"]].forEach(([key,label])=>{
+      h+=`<h3>${label}（八大官股合計）</h3>
+      <div class="tblwrap"><table><tr><th>名次</th><th>股票</th><th>代號</th><th>合計買賣超</th></tr>`;
+      gov[key].forEach((r,i)=>{
+        h+=`<tr><td>${i+1}</td><td>${esc(r.name)}</td><td>${esc(r.code)}</td>
+         <td class="${cls(r.total)}">${yi(r.total)}</td></tr>`;});
+      h+=`</table></div>`;});
+    h+=`<h3>歷史每日累積（前 30 名相抵逐日累計，億元）</h3><div id="govChart"></div>
+    <div class="note">${esc(gov.history_note)}${esc(gov.source_note)}</div>`;
+  }else{
+    h+=`<div class="warn">${esc((gov&&gov.note)||"八大官股暫無資料。")}</div>
+    <h3>同日對照參考（三大法人，${today.date}）</h3>
+    <div class="tblwrap"><table><tr><th>法人</th><th>外資</th><th>投信</th><th>自營商</th></tr>
+    <tr><td>買賣超</td><td class="${cls(today.foreign)}">${yi(today.foreign)}</td>
+    <td class="${cls(today.trust)}">${yi(today.trust)}</td>
+    <td class="${cls(today.dealer)}">${yi(today.dealer)}</td></tr></table></div>
+    <div class="note">上表為證交所三大法人官方數字，不是八大官股數字，請勿混用。</div>`;
+  }
+  h+=`</section>`;
+
+  /* 6 情境預測 */
+  h+=`<section class="card"><h2>6. 未來三個月點位變化預測</h2>
+  <div class="grid">
+   <div class="stat"><div class="k">樂觀情境（75 分位）</div><div class="v up">${fmt(sc.optimistic)}</div>
+     <div class="s">${fmt((sc.optimistic/L.close-1)*100,1)}%</div></div>
+   <div class="stat"><div class="k">中性情境（50 分位）</div><div class="v">${fmt(sc.neutral)}</div>
+     <div class="s">${fmt((sc.neutral/L.close-1)*100,1)}%</div></div>
+   <div class="stat"><div class="k">保守情境（25 分位）</div><div class="v down">${fmt(sc.conservative)}</div>
+     <div class="s">${fmt((sc.conservative/L.close-1)*100,1)}%</div></div>
+   <div class="stat"><div class="k">10～90 分位區間</div><div class="v" style="font-size:16px">${fmt(sc.range_low)} ～ ${fmt(sc.range_high)}</div></div>
+  </div>
+  <div id="scChart"></div>
+  ${legend([{name:"樂觀",color:"#c62828"},{name:"中性",color:"#1565c0"},{name:"保守",color:"#00873c"}])}
+  <div class="note">模型假設：以近 250 個交易日加權指數對數報酬估計日平均報酬
+  （${fmt(sc.daily_mu_pct,3)}%）與日標準差（${fmt(sc.daily_sd_pct,2)}%），
+  假設未來 ${sc.horizon_trading_days} 個交易日報酬服從對數常態分布且參數不變，
+  情境點位為該分布的 75／50／25 分位數。此模型未納入基本面、政策與突發事件，
+  <strong>不是保證、不是投資建議</strong>。</div></section>`;
+
+  $("#app").innerHTML=h;
+  $("#foot").innerHTML="資料來源：" + d.sources.map(s=>
+    `<a href="${esc(s.url)}" target="_blank" rel="noopener">${esc(s.name)}</a>`).join("；") +
+    `<br>資料日期 ${d.data_date}，產生時間 ${esc(d.generated_at.replace("T"," "))}。
+     本頁為公開市場資料整理，統計與情境數字皆為模型估計，不是保證、不是投資建議。`;
+
+  /* 圖表與切換 */
+  function drawIdx(n){
+    const seg=ix.daily.slice(-n);
+    $("#idxChart").innerHTML=lineChart([
+      {name:"指數",color:"#1565c0",pts:seg.map(r=>r.close)},
+      {name:"月線",color:"#ef6c00",w:1.8,pts:seg.map(r=>r.ma20)},
+      {name:"季線",color:"#6a1b9a",w:1.8,pts:seg.map(r=>r.ma60)}],
+      seg.map(r=>r.date));
+  }
+  drawIdx(66);
+  $("#rangeBtns").addEventListener("click",e=>{
+    if(e.target.tagName!=="BUTTON")return;
+    [...e.currentTarget.children].forEach(b=>b.classList.toggle("on",b===e.target));
+    drawIdx(+e.target.dataset.n);});
+
+  function drawFl(n){
+    const total=ix.daily.length,start=total-n,seg=ix.daily.slice(-n);
+    const band=k=>seg.map((r,i)=>fl.intercept+fl.slope*(start+i)+k*fl.sigma);
+    $("#flChart").innerHTML=lineChart([
+      {name:"+2σ",color:"#c62828",w:1.6,pts:band(2)},
+      {name:"+1σ",color:"#ef6c00",w:1.6,pts:band(1)},
+      {name:"趨勢",color:"#888",w:1.6,pts:band(0)},
+      {name:"−1σ",color:"#ef6c00",w:1.6,pts:band(-1)},
+      {name:"−2σ",color:"#c62828",w:1.6,pts:band(-2)},
+      {name:"指數",color:"#1565c0",w:2.6,pts:seg.map(r=>r.close)}],
+      seg.map(r=>r.date));
+  }
+  drawFl(132);
+  $("#flBtns").addEventListener("click",e=>{
+    if(e.target.tagName!=="BUTTON")return;
+    [...e.currentTarget.children].forEach(b=>b.classList.toggle("on",b===e.target));
+    drawFl(+e.target.dataset.n);});
+
+  let cum=0;const cumPts=inst.daily.map(r=>(cum+=r.foreign)/1e8);
+  $("#cumChart").innerHTML=lineChart(
+    [{name:"外資累計",color:"#1565c0",pts:cumPts}],inst.daily.map(r=>r.date),200);
+
+  if(d.gov_banks&&d.gov_banks.available&&$("#govChart")){
+    let gc=0;const govPts=d.gov_banks.history.map(r=>(gc+=r.net_top30)/1e8);
+    $("#govChart").innerHTML=govPts.length<2
+      ? `<p class="note">目前僅 ${govPts.length} 日資料（累計 ${fmt(govPts[0],1)} 億），累積中，明日起逐日成圖。</p>`
+      : lineChart([{name:"官股前30相抵累計",color:"#6a1b9a",pts:govPts}],
+                  d.gov_banks.history.map(r=>r.date),200);
+  }
+
+  $("#scChart").innerHTML=lineChart([
+    {name:"樂觀",color:"#c62828",pts:sc.path.map(p=>p.optimistic)},
+    {name:"中性",color:"#1565c0",pts:sc.path.map(p=>p.neutral)},
+    {name:"保守",color:"#00873c",pts:sc.path.map(p=>p.conservative)}],
+    sc.path.map(p=>"第 "+p.day+" 日"),220);
+}
+
+async function load(){
+  try{
+    const r=await fetch("data.json?t="+Date.now(),{cache:"no-store"});
+    if(!r.ok)throw new Error("HTTP "+r.status);
+    D=await r.json();render();
+  }catch(e){
+    $("#app").innerHTML=`<div class="err">資料載入失敗（${esc(e.message)}）。
+    若是直接以檔案開啟本頁，瀏覽器可能擋下讀取 data.json，請改用網頁伺服器開啟。</div>`;
+    $("#meta").textContent="資料載入失敗";
+  }
+}
+$("#reload").addEventListener("click",load);
+load();
+</script>
+</body>
+</html>
